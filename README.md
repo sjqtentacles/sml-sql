@@ -34,8 +34,18 @@ Everything is exposed through the `SQL` signature and the
 Values are a single datatype:
 
 ```sml
-datatype value = Int of int | Real of real | Text of string | Bool of bool | Null
+datatype value = Int of IntInf.int | Real of real | Text of string | Bool of bool | Null
 ```
+
+**Breaking change:** `Int` carries an `IntInf.int`, not a machine `int`. SQL
+integers are 64-bit (and occasionally larger) on the wire, while MLton's default
+`int` is only 32-bit — parsing a literal past 2^31 with `Int.fromString` raises
+`Overflow` on MLton yet succeeds on Poly/ML (63-bit `int`). Arbitrary-precision
+`IntInf.int` makes every magnitude parse, store, compare, sum, and render
+losslessly and byte-identically on both compilers. Integer literals you build
+with `Int` still work unchanged; convert with `IntInf.toInt` if you need a
+machine `int`. (Row-count fields such as `LIMIT` stay a machine `int`, bounds-
+checked so an oversized `LIMIT` is a clean parse error rather than a crash.)
 
 ## Supported SQL grammar
 
@@ -127,9 +137,11 @@ make test       # MLton
 make test-poly  # Poly/ML
 ```
 
-Both run the same suite (52 checks) covering the tokenizer, CREATE/INSERT/SELECT,
+Both run the same suite (58 checks) covering the tokenizer, CREATE/INSERT/SELECT,
 projection, every comparison operator, AND/OR/NOT, ORDER BY ASC/DESC, LIMIT,
-inner JOIN, aggregates, and error cases.
+inner JOIN, aggregates, large integer literals (20-digit values round-trip and
+sum losslessly, identically on both compilers; oversized LIMIT fails
+gracefully), and error cases.
 
 ## License
 

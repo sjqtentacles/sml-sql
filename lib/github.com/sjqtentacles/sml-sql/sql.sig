@@ -2,10 +2,21 @@
 
 signature SQL =
 sig
-  (* ---- Values and types ---- *)
+  (* ---- Values and types ----
+
+     BREAKING CHANGE: `Int` carries an `IntInf.int`, not a machine `int`. SQL
+     integers are 64-bit (and occasionally larger) on the wire, whereas MLton's
+     default `int` is only 32-bit -- parsing a literal past 2^31 with
+     `Int.fromString` raises `Overflow` on MLton while Poly/ML's 63-bit `int`
+     accepts it. Using arbitrary-precision `IntInf.int` makes every magnitude
+     parse, store, compare, sum, and render losslessly and byte-identically on
+     both compilers. Integer *literals* you build with `Int` still work
+     unchanged; if you match an `Int` value and need a machine `int`, convert
+     with `IntInf.toInt`. (Row-count fields such as LIMIT remain a machine
+     `int`.) *)
 
   datatype value =
-      Int  of int
+      Int  of IntInf.int
     | Real of real
     | Text of string
     | Bool of bool

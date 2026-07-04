@@ -4,8 +4,14 @@ structure Sql :> SQL =
 struct
   (* ============================ Values ============================ *)
 
+  (* SQL integers are 64-bit (and occasionally larger) on the wire. A machine
+     `int` is only 32-bit under MLton's default and 63-bit under Poly/ML, so an
+     integer literal past 2^31 would raise Overflow when parsed on MLton yet
+     succeed on Poly/ML. `Int` therefore carries an arbitrary-precision
+     `IntInf.int`, so every magnitude parses, stores, compares, sums, and
+     renders losslessly and identically under both compilers. *)
   datatype value =
-      Int  of int
+      Int  of IntInf.int
     | Real of real
     | Text of string
     | Bool of bool
@@ -27,7 +33,7 @@ struct
 
   fun valueToString v =
     case v of
-        Int n  => Int.toString n
+        Int n  => IntInf.toString n
       | Real r => Real.toString r
       | Text s => "'" ^ s ^ "'"
       | Bool b => Bool.toString b
@@ -207,7 +213,9 @@ struct
                  SOME x => (Real x, r)
                | NONE => raise ParseError ("bad real: " ^ num))
           else
-            (case Int.fromString num of
+            (* IntInf.fromString never overflows, so a large integer literal
+               parses losslessly and identically on MLton and Poly/ML. *)
+            (case IntInf.fromString num of
                  SOME n => (Int n, r)
                | NONE => raise ParseError ("bad int: " ^ num))
       | TStr s :: r => (Text s, r)
@@ -345,12 +353,22 @@ struct
                   | _ => (SOME (OrderBy (cr, true)), r'')
               end
           | _ => (NONE, r5)
-      (* optional LIMIT n *)
+      (* optional LIMIT n
+
+         A LIMIT is a machine-int row count (it feeds List.take), so unlike an
+         integer *value* it stays a bounded `int`. We parse through IntInf and
+         range-check against the FIXED 32-bit signed range so an oversized LIMIT
+         fails gracefully with a ParseError on every compiler, rather than
+         raising Overflow on MLton (where `int` is 32-bit) yet being accepted on
+         Poly/ML (63-bit). *)
       val (lim, r7) =
         case r6 of
             TKeyword "LIMIT" :: TNum num :: r =>
-              (case Int.fromString num of
-                   SOME n => (SOME n, r)
+              (case IntInf.fromString num of
+                   SOME n =>
+                     if n >= ~2147483648 andalso n <= 2147483647
+                     then (SOME (IntInf.toInt n), r)
+                     else raise ParseError ("LIMIT out of range: " ^ num)
                  | NONE => raise ParseError ("bad LIMIT: " ^ num))
           | TKeyword "LIMIT" :: _ => raise ParseError "expected integer after LIMIT"
           | _ => (NONE, r6)
@@ -446,7 +464,7 @@ struct
         (_, Null) => Null
       | (TInt, Int n) => Int n
       | (TReal, Real r) => Real r
-      | (TReal, Int n) => Real (Real.fromInt n)   (* widen int literal to real *)
+      | (TReal, Int n) => Real (Real.fromLargeInt n)   (* widen int literal to real *)
       | (TText, Text s) => Text s
       | (TBool, Bool b) => Bool b
       | _ => raise TypeError ("expected " ^ typeName ty ^ " but got " ^ valueToString v)
@@ -525,10 +543,10 @@ struct
   (* compare two values for ordering; returns order *)
   fun cmpValue (a, b) =
     case (a, b) of
-        (Int x, Int y) => Int.compare (x, y)
+        (Int x, Int y) => IntInf.compare (x, y)
       | (Real x, Real y) => Real.compare (x, y)
-      | (Int x, Real y) => Real.compare (Real.fromInt x, y)
-      | (Real x, Int y) => Real.compare (x, Real.fromInt y)
+      | (Int x, Real y) => Real.compare (Real.fromLargeInt x, y)
+      | (Real x, Int y) => Real.compare (x, Real.fromLargeInt y)
       | (Text x, Text y) => String.compare (x, y)
       | (Bool x, Bool y) =>
           if x = y then EQUAL else if x then GREATER else LESS
@@ -664,13 +682,13 @@ struct
               val nonNull = List.filter (fn Null => false | _ => true) vals
             in
               case name of
-                  "COUNT" => Int (List.length nonNull)
+                  "COUNT" => Int (IntInf.fromInt (List.length nonNull))
                 | "SUM" =>
                     List.foldl
                       (fn (Int n, Int acc) => Int (acc + n)
                         | (Real x, Real acc) => Real (acc + x)
-                        | (Real x, Int acc) => Real (x + Real.fromInt acc)
-                        | (Int n, Real acc) => Real (Real.fromInt n + acc)
+                        | (Real x, Int acc) => Real (x + Real.fromLargeInt acc)
+                        | (Int n, Real acc) => Real (Real.fromLargeInt n + acc)
                         | _ => raise TypeError "SUM on non-numeric column")
                       (Int 0) nonNull
                 | "MIN" =>

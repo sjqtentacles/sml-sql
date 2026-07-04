@@ -266,6 +266,51 @@ struct
                  (fn () => Sql.getTable db "missing")
     in () end
 
+  (* Large integer literals: SQL integers are 64-bit (or larger) on the wire.
+     A machine `int` is only 32-bit under MLton's default, so `Int.fromString`
+     on a value past 2^31 raises Overflow (a crash) on MLton while Poly/ML's
+     63-bit `int` accepts it -- a cross-compiler divergence. The `Int` value now
+     carries an `IntInf.int`, so any magnitude parses, stores, sums, and renders
+     losslessly and identically on both compilers, and parsing NEVER raises. *)
+  fun testLargeInts () =
+    let
+      val () = section "large integer literals (IntInf)"
+      val big : IntInf.int = 12345678901234567890  (* 20 digits, > 2^63 *)
+      val () = check "parsing a 20-digit literal never raises"
+                 (let val _ = Sql.exec Sql.empty
+                                 "CREATE TABLE big (n INT)"
+                  in (let val _ = run' Sql.empty
+                            [ "CREATE TABLE big (n INT)"
+                            , "INSERT INTO big VALUES (12345678901234567890)" ]
+                      in true end)
+                  end handle _ => false)
+      val dbBig = run' Sql.empty
+                    [ "CREATE TABLE big (n INT)"
+                    , "INSERT INTO big VALUES (12345678901234567890)"
+                    , "INSERT INTO big VALUES (3000000000)"          (* > 2^31 *)
+                    , "INSERT INTO big VALUES (9999999999)" ]
+      val () = checkRows "large ints round-trip losslessly"
+                 ([ [Int 12345678901234567890], [Int 3000000000], [Int 9999999999] ],
+                  rowsOf dbBig "SELECT * FROM big")
+      val () = checkString "valueToString of a 20-digit int"
+                 ("12345678901234567890", Sql.valueToString (Int big))
+      (* valueToString renders negatives with SML's '~', matching how the
+         former Int.toString rendered them -- unchanged by the IntInf switch. *)
+      val () = checkString "valueToString of a large negative int"
+                 ("~9999999999", Sql.valueToString (Int (~9999999999)))
+      (* SUM must stay exact well past 2^31 (no wraparound / overflow). *)
+      val dbSum = run' Sql.empty
+                    [ "CREATE TABLE s (n INT)"
+                    , "INSERT INTO s VALUES (2000000000)"
+                    , "INSERT INTO s VALUES (2000000000)" ]
+      val () = checkRows "SUM does not overflow 2^31"
+                 ([ [Int 4000000000] ], rowsOf dbSum "SELECT SUM(n) FROM s")
+      (* LIMIT is a bounded machine-int row count: an oversized LIMIT must fail
+         gracefully (ParseError), never crash with Overflow. *)
+      val () = checkRaises "oversized LIMIT fails gracefully (no Overflow)"
+                 (fn () => Sql.query dbBig "SELECT * FROM big LIMIT 9999999999")
+    in () end
+
   fun runAll () =
     ( testTokenizer ()
     ; testCreateInsertSelectStar ()
@@ -279,6 +324,7 @@ struct
     ; testAggregates ()
     ; testRendering ()
     ; testErrors ()
+    ; testLargeInts ()
     )
 
   fun run () = (reset (); runAll (); Harness.run ())
