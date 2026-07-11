@@ -130,6 +130,40 @@ The tokenizer is also exposed as `Sql.tokenize : string -> token list`.
 Errors are raised as `Sql.ParseError`, `Sql.TypeError`, or `Sql.RuntimeError`
 (e.g. unknown table/column, arity or type mismatch, malformed SQL).
 
+## Example
+
+`make example` builds and runs [`examples/demo.sml`](examples/demo.sml), which
+builds an in-memory `users` table via `CREATE`/`INSERT`, runs a filtered
+`SELECT`, and exercises the tokenizer and the value/row renderers directly
+(output is byte-identical under MLton and Poly/ML):
+
+```
+sml-sql demo: in-memory users table
+
+SELECT name, active FROM users WHERE active = true:
+  columns = [name, active]
+  row     = ('alice', true)
+  row     = ('carol', true)
+
+Tokenizing "SELECT id, name FROM users WHERE id >= 2":
+  TKeyword SELECT
+  TIdent id
+  TSymbol ,
+  TIdent name
+  TKeyword FROM
+  TIdent users
+  TKeyword WHERE
+  TIdent id
+  TSymbol >=
+  TNum 2
+
+Direct value/row rendering:
+  valueToString (Int 42)                    = 42
+  valueToString (Text "hi")                 = 'hi'
+  valueToString (Bool false)                = false
+  rowToString [Int 7, Text "x", Bool true]  = (7, 'x', true)
+```
+
 ## Testing
 
 ```
