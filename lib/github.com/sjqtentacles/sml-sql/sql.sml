@@ -31,10 +31,40 @@ struct
 
   (* ============================ Rendering ============================ *)
 
+  (* Real.toString picks a shortest-repr algorithm that MLton and Poly/ML do
+     not agree on for every value (e.g. 0.001 prints as "1E~3" under one and
+     "0.001" under the other), which would make row rendering depend on the
+     compiler. This instead searches Real.fmt FIX(0), FIX(1), ... for the
+     first fixed-decimal rendering that reparses to the same real -- Real.fmt
+     is byte-identical across both compilers, so this is too. Falls back to
+     scientific notation only for magnitudes that don't round-trip within 15
+     fixed digits. *)
+  fun fmtRealDet r =
+    if Real.isNan r then "nan"
+    else if Real.== (r, Real.posInf) then "inf"
+    else if Real.== (r, Real.negInf) then "~inf"
+    else
+      let
+        val neg = r < 0.0
+        val a = Real.abs r
+        fun tryDigits n =
+          if n > 15 then NONE
+          else
+            let val s = Real.fmt (StringCvt.FIX (SOME n)) a
+            in case Real.fromString s of
+                   SOME a' => if Real.== (a', a) then SOME s else tryDigits (n + 1)
+                 | NONE => tryDigits (n + 1)
+            end
+        val body =
+          case tryDigits 0 of
+              SOME s => s
+            | NONE => Real.fmt (StringCvt.SCI (SOME 16)) a
+      in if neg then "~" ^ body else body end
+
   fun valueToString v =
     case v of
         Int n  => IntInf.toString n
-      | Real r => Real.toString r
+      | Real r => fmtRealDet r
       | Text s => "'" ^ s ^ "'"
       | Bool b => Bool.toString b
       | Null   => "NULL"
