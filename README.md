@@ -140,10 +140,10 @@ builds an in-memory `users` table via `CREATE`/`INSERT`, runs a filtered
 ```
 sml-sql demo: in-memory users table
 
-SELECT name, active FROM users WHERE active = true:
-  columns = [name, active]
-  row     = ('alice', true)
-  row     = ('carol', true)
+SELECT name, active, score FROM users WHERE active = true:
+  columns = [name, active, score]
+  row     = ('alice', true, 3.5)
+  row     = ('carol', true, 100)
 
 Tokenizing "SELECT id, name FROM users WHERE id >= 2":
   TKeyword SELECT
@@ -161,6 +161,7 @@ Direct value/row rendering:
   valueToString (Int 42)                    = 42
   valueToString (Text "hi")                 = 'hi'
   valueToString (Bool false)                = false
+  valueToString (Real 0.001)                = 0.001
   rowToString [Int 7, Text "x", Bool true]  = (7, 'x', true)
 ```
 
