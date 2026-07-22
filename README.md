@@ -1,5 +1,7 @@
 # sml-sql
 
+[![CI](https://github.com/sjqtentacles/sml-sql/actions/workflows/ci.yml/badge.svg)](https://github.com/sjqtentacles/sml-sql/actions/workflows/ci.yml)
+
 A pure, in-memory relational query engine for a small SQL subset, written in
 Standard ML with **no external dependencies**. It ships a hand-rolled tokenizer,
 a recursive-descent parser, and an evaluator over in-memory tables. It is **not**
