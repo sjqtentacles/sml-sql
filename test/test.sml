@@ -323,6 +323,15 @@ struct
              | _ => "other"
       fun expect db (sql, want) = checkString sql (want, outcome db sql)
 
+      (* Poly/ML 5.9.2 reads these decimals as half their value. *)
+      val () = section "reals that are powers of two"
+      val two63 = Math.pow (2.0, 63.0)
+      val () = checkString "2^63 as text" ("9223372036854775808", Sql.valueToString (Sql.Real two63))
+      val big = run' Sql.empty [ "CREATE TABLE b (r REAL)", "INSERT INTO b VALUES (9223372036854775808.0)" ]
+      val () = check "2^63 as a literal"
+                 (case rowsOf big "SELECT r FROM b" of
+                      [[Sql.Real r]] => Real.== (r, two63) | _ => false)
+
       val () = section "column names are resolved without rows"
       val none = run' Sql.empty [ "CREATE TABLE e (a INT)", "CREATE TABLE f (a INT, b INT)" ]
       val () = List.app (expect none)
