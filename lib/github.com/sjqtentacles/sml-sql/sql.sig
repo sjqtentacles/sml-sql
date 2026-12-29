@@ -69,7 +69,8 @@ sig
      statement was not a query. *)
   val query : database -> string -> { columns : string list, rows : row list }
 
-  (* ---- Rendering helpers ---- *)
+  (* ---- Rendering helpers ----
+     Text is quoted, with a quote inside it doubled as in a SQL literal. *)
 
   val valueToString : value -> string
   val rowToString   : row -> string

@@ -65,7 +65,8 @@ struct
     case v of
         Int n  => IntInf.toString n
       | Real r => fmtRealDet r
-      | Text s => "'" ^ s ^ "'"
+      | Text s =>   (* a quote inside is doubled, as in a literal *)
+          "'" ^ String.translate (fn #"'" => "''" | c => String.str c) s ^ "'"
       | Bool b => Bool.toString b
       | Null   => "NULL"
 
@@ -660,14 +661,17 @@ struct
                              | _ => raise TypeError "expected boolean in logical expression"
     in Bool (f (asBool (evalExpr (header, row) a), asBool (evalExpr (header, row) b))) end
 
+  (* truth of a WHERE or ON predicate; NULL counts as false *)
+  fun holds clause (header, row) e =
+    case evalExpr (header, row) e of
+        Bool b => b
+      | Null => false
+      | _ => raise TypeError (clause ^ " predicate must be boolean")
+
   fun evalPred (header, row) eopt =
     case eopt of
         NONE => true
-      | SOME e =>
-          (case evalExpr (header, row) e of
-               Bool b => b
-             | Null => false
-             | _ => raise TypeError "WHERE predicate must be boolean")
+      | SOME e => holds "WHERE" (header, row) e
 
   fun headerOf (t : table) : hcol list =
     List.map (fn (c : column) => { table = #name t, name = #name c }) (#columns t)
@@ -681,10 +685,10 @@ struct
             (case cmp (x, y) of
                  GREATER => y :: merge (x :: xs, ys)
                | _ => x :: merge (xs, y :: ys))   (* keep stable on EQUAL/LESS *)
-      fun split [] = ([], [])
-        | split [a] = ([a], [])
-        | split (a :: b :: rest) =
-            let val (l, r) = split rest in (a :: l, b :: r) end
+      (* halve at the midpoint: every element of l comes before those of r *)
+      fun split lst =
+        let val half = List.length lst div 2
+        in (List.take (lst, half), List.drop (lst, half)) end
       fun sort [] = []
         | sort [a] = [a]
         | sort lst =
@@ -711,8 +715,7 @@ struct
                           List.mapPartial
                             (fn rr =>
                                let val full = lr @ rr in
-                                 if (case evalExpr (hdr, full) cond of
-                                         Bool b => b | _ => false)
+                                 if holds "ON" (hdr, full) cond
                                  then SOME full else NONE
                                end)
                             (#rows jt))
@@ -746,6 +749,11 @@ struct
                        (case c of LESS => GREATER | GREATER => LESS | EQUAL => EQUAL)
                   end
               in stableSort (fn (a, b) => cmp (a, b)) filtered end
+
+      fun limited rows =
+        case #limit s of
+            NONE => rows
+          | SOME n => List.take (rows, Int.min (n, List.length rows))
 
       (* detect aggregate query *)
       val isAgg = List.exists (fn SAgg _ => true | _ => false) (#items s)
@@ -792,7 +800,7 @@ struct
                 | _ => raise ParseError "cannot mix aggregates with plain columns")
               (#items s)
         in
-          { columns = List.map #1 pairs, rows = [ List.map #2 pairs ] }
+          { columns = List.map #1 pairs, rows = limited [ List.map #2 pairs ] }
         end
       else
         let
@@ -813,13 +821,8 @@ struct
                     fun proj r = List.map (fn (q, nm) => resolveCol (header, r, q, nm)) refs
                   in (names, proj) end
           val projected = List.map project ordered
-          (* LIMIT *)
-          val limited =
-            case #limit s of
-                NONE => projected
-              | SOME n => List.take (projected, Int.min (n, List.length projected))
         in
-          { columns = colNames, rows = limited }
+          { columns = colNames, rows = limited projected }
         end
     end
 
