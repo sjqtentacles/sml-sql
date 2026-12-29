@@ -92,6 +92,7 @@ Notes and limitations (it is a deliberate subset):
   tighter than `OR`; `NOT` binds tightest. Comparisons against `NULL` are false.
 - Aggregates (`COUNT(*)`, `COUNT(col)`, `SUM`, `MIN`, `MAX`) operate over the
   whole (optionally filtered) result. There is no `GROUP BY`.
+  All but `COUNT` are `NULL` when there is no non-`NULL` input.
 - String literals use single quotes; `''` is an escaped quote.
 - An integer literal inserted into a `REAL` column is widened automatically.
 
@@ -174,7 +175,7 @@ make test       # MLton
 make test-poly  # Poly/ML
 ```
 
-Both run the same suite (58 checks) covering the tokenizer, CREATE/INSERT/SELECT,
+Both run the same suite (86 checks) covering the tokenizer, CREATE/INSERT/SELECT,
 projection, every comparison operator, AND/OR/NOT, ORDER BY ASC/DESC, LIMIT,
 inner JOIN, aggregates, large integer literals (20-digit values round-trip and
 sum losslessly, identically on both compilers; oversized LIMIT fails

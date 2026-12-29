@@ -117,12 +117,16 @@ struct
                   | _ => (acc, i + 1))
            | SOME c => lexString (i + 1, acc ^ String.str c))
 
-      fun lexNumber (i, acc) =
-        (case peek i of
-             SOME c =>
-               if Char.isDigit c orelse c = #"." then lexNumber (i + 1, acc ^ String.str c)
-               else (acc, i)
-           | NONE => (acc, i))
+      (* digits, then at most one '.' and its (possibly empty) fraction *)
+      fun lexNumber i =
+        let
+          fun digitsEnd j =
+            case peek j of
+                SOME c => if Char.isDigit c then digitsEnd (j + 1) else j
+              | NONE => j
+          val whole = digitsEnd i
+          val stop = if peek whole = SOME #"." then digitsEnd (whole + 1) else whole
+        in (String.substring (s, i, stop - i), stop) end
 
       fun lexIdent (i, acc) =
         (case peek i of
@@ -140,7 +144,7 @@ struct
                  let val (str, j) = lexString (i + 1, "")
                  in go (j, TStr str :: acc) end
                else if Char.isDigit c then
-                 let val (num, j) = lexNumber (i, "")
+                 let val (num, j) = lexNumber i
                  in go (j, TNum num :: acc) end
                else if isIdentStart c then
                  let
@@ -394,7 +398,8 @@ struct
       val (lim, r7) =
         case r6 of
             TKeyword "LIMIT" :: TNum num :: r =>
-              (case IntInf.fromString num of
+              (case (if CharVector.all Char.isDigit num
+                     then IntInf.fromString num else NONE) of
                    SOME n =>
                      if n >= ~2147483648 andalso n <= 2147483647
                      then (SOME (IntInf.toInt n), r)
@@ -510,8 +515,20 @@ struct
             if #name c = name then SOME i else go (i + 1, cs)
     in go (0, cols) end
 
-  fun doCreate (db, name, cols) =
-    (case List.find (fn (t : table) => #name t = name) db of
+  (* the first name that occurs again later in the list *)
+  fun duplicate (names : string list) =
+    case names of
+        [] => NONE
+      | x :: xs => if List.exists (fn y => y = x) xs then SOME x else duplicate xs
+
+  fun checkDistinct names =
+    case duplicate names of
+        SOME nm => raise RuntimeError ("duplicate column: " ^ nm)
+      | NONE => ()
+
+  fun doCreate (db, name, cols : column list) =
+    (checkDistinct (List.map #name cols);
+     case List.find (fn (t : table) => #name t = name) db of
          SOME _ => raise RuntimeError ("table already exists: " ^ name)
        | NONE => replaceTable (db, { name = name, columns = cols, rows = [] }))
 
@@ -533,7 +550,12 @@ struct
               if List.length names <> List.length vals then
                 raise TypeError "INSERT column/value count mismatch"
               else
-                List.map
+                (List.app
+                   (fn nm => if isSome (colIndex (cols, nm)) then ()
+                             else raise RuntimeError ("unknown column: " ^ nm))
+                   names;
+                 checkDistinct names;
+                 List.map
                   (fn (c : column) =>
                      case ListPair.foldl
                             (fn (nm, v, acc) =>
@@ -541,7 +563,7 @@ struct
                             NONE (names, vals) of
                          SOME v => checkType (#ty c, v)
                        | NONE => Null)
-                  cols
+                  cols)
       val t' = { name = #name t, columns = cols, rows = #rows t @ [newRow] }
     in replaceTable (db, t') end
 
@@ -551,7 +573,8 @@ struct
      concrete row, so column references (qualified or not) can be resolved. *)
   type hcol = { table : string, name : string }
 
-  fun resolveCol (header : hcol list, row : row, qual, name) : value =
+  (* position of a column in the header; raises if unknown or ambiguous *)
+  fun columnAt (header : hcol list, qual, name) : int =
     let
       val idxs = List.tabulate (List.length header, fn i => i)
       val matches =
@@ -564,11 +587,25 @@ struct
           idxs
     in
       case matches of
-          [i] => List.nth (row, i)
+          [i] => i
         | [] => raise RuntimeError ("unknown column: "
                   ^ (case qual of SOME q => q ^ "." | NONE => "") ^ name)
         | _ => raise RuntimeError ("ambiguous column: " ^ name)
     end
+
+  fun resolveCol (header, row : row, qual, name) : value =
+    List.nth (row, columnAt (header, qual, name))
+
+  (* Check every column an expression mentions, so that a bad name is reported
+     even when there is no row to evaluate it on. *)
+  fun checkCols (header : hcol list) e =
+    case e of
+        ELit _ => ()
+      | ECol (qual, name) => ignore (columnAt (header, qual, name))
+      | ENot e1 => checkCols header e1
+      | EAnd (a, b) => (checkCols header a; checkCols header b)
+      | EOr (a, b) => (checkCols header a; checkCols header b)
+      | EBin (_, a, b) => (checkCols header a; checkCols header b)
 
   (* compare two values for ordering; returns order *)
   fun cmpValue (a, b) =
@@ -666,6 +703,7 @@ struct
               let
                 val jt = getTable db jname
                 val hdr = headerOf baseT @ headerOf jt
+                val () = checkCols hdr cond
                 val combined =
                   List.concat
                     (List.map
@@ -680,6 +718,17 @@ struct
                             (#rows jt))
                        (#rows baseT))
               in (hdr, combined) end
+
+      (* resolve every other column reference before visiting any row *)
+      fun checkRef (q, nm) = ignore (columnAt (header, q, nm))
+      val () =
+        List.app
+          (fn SExpr e => checkCols header e
+            | SAgg (_, ACol cr) => checkRef cr
+            | _ => ())
+          (#items s)
+      val () = Option.app (checkCols header) (#wherePred s)
+      val () = Option.app (fn OrderBy (cr, _) => checkRef cr) (#orderBy s)
 
       (* WHERE *)
       val filtered = List.filter (fn r => evalPred (header, r) (#wherePred s)) rows0
@@ -714,7 +763,8 @@ struct
               case name of
                   "COUNT" => Int (IntInf.fromInt (List.length nonNull))
                 | "SUM" =>
-                    List.foldl
+                    if List.null nonNull then Null   (* as for MIN and MAX *)
+                    else List.foldl
                       (fn (Int n, Int acc) => Int (acc + n)
                         | (Real x, Real acc) => Real (acc + x)
                         | (Real x, Int acc) => Real (x + Real.fromLargeInt acc)
