@@ -311,6 +311,68 @@ struct
                  (fn () => Sql.query dbBig "SELECT * FROM big LIMIT 9999999999")
     in () end
 
+  (* Statements that used to be accepted and answered wrongly. *)
+  fun testStrictness () =
+    let
+      (* what a statement raises, or "ok" *)
+      fun outcome db sql =
+        (ignore (Sql.exec db sql); "ok")
+        handle Sql.ParseError _ => "ParseError"
+             | Sql.TypeError _ => "TypeError"
+             | Sql.RuntimeError m => "RuntimeError " ^ m
+             | _ => "other"
+      fun expect db (sql, want) = checkString sql (want, outcome db sql)
+
+      val () = section "column names are resolved without rows"
+      val none = run' Sql.empty [ "CREATE TABLE e (a INT)", "CREATE TABLE f (a INT, b INT)" ]
+      val () = List.app (expect none)
+        [ ("SELECT nope FROM e", "RuntimeError unknown column: nope")
+        , ("SELECT SUM(nope) FROM e", "RuntimeError unknown column: nope")
+        , ("SELECT a FROM e WHERE NOT (nope) = 1", "ParseError")
+        , ("SELECT a FROM e WHERE a = 1 OR NOT nope = 1", "RuntimeError unknown column: nope")
+        , ("SELECT a FROM e ORDER BY nope", "RuntimeError unknown column: nope")
+        , ("SELECT b FROM e JOIN f ON e.a = f.nope", "RuntimeError unknown column: f.nope")
+        , ("SELECT a FROM e JOIN f ON e.a = f.a", "RuntimeError ambiguous column: a")
+        , ("SELECT e.a FROM e JOIN f ON e.a = f.a WHERE b = 1 ORDER BY f.a", "ok")
+        , ("SELECT COUNT(*) FROM e", "ok") ]
+      val () = expect (run' none [ "INSERT INTO e VALUES (1)" ])
+                 ("SELECT a FROM e ORDER BY nope", "RuntimeError unknown column: nope")
+
+      val () = section "INSERT and CREATE column lists"
+      val p = run' Sql.empty [ "CREATE TABLE p (a INT, b TEXT, c INT)" ]
+      val () = List.app (expect p)
+        [ ("INSERT INTO p (zzz) VALUES (5)", "RuntimeError unknown column: zzz")
+        , ("INSERT INTO p (a, zzz) VALUES (1, 5)", "RuntimeError unknown column: zzz")
+        , ("INSERT INTO p (a, a) VALUES (1, 2)", "RuntimeError duplicate column: a")
+        , ("INSERT INTO p (c, b, a) VALUES (1, 'x', 2)", "ok")
+        , ("CREATE TABLE d (a INT, a TEXT)", "RuntimeError duplicate column: a")
+        , ("CREATE TABLE d (a INT, b INT, a INT)", "RuntimeError duplicate column: a") ]
+
+      val () = section "numeric literals"
+      val r = run' Sql.empty [ "CREATE TABLE r (x REAL)", "INSERT INTO r VALUES (1.5)" ]
+      val () = List.app (expect r)
+        [ ("INSERT INTO r VALUES (1.2.3)", "ParseError")
+        , ("INSERT INTO r VALUES (1..2)", "ParseError")
+        , ("INSERT INTO r VALUES (1.25)", "ok")
+        , ("SELECT * FROM r WHERE x = 1.2.3", "ParseError")
+        , ("SELECT * FROM r LIMIT 1.5", "ParseError")
+        , ("SELECT * FROM r LIMIT 1.", "ParseError")
+        , ("SELECT * FROM r LIMIT 1", "ok") ]
+      val () = check "tokenizer stops at the second point"
+                 (Sql.tokenize "1.2.3" = [TNum "1.2", TSymbol ".", TNum "3"])
+
+      val () = section "SUM of nothing is NULL"
+      val db = fixture ()
+      fun one sql = hd (hd (rowsOf db sql))
+      val () = checkValue "no rows" (Null, one "SELECT SUM(age) FROM users WHERE id > 99")
+      val () = checkValue "COUNT of no rows stays 0"
+                 (Int 0, one "SELECT COUNT(age) FROM users WHERE id > 99")
+      val nulls = run' Sql.empty [ "CREATE TABLE n (v INT)", "INSERT INTO n VALUES (NULL)" ]
+      val () = checkRows "only NULLs" ([[Null]], rowsOf nulls "SELECT SUM(v) FROM n")
+      val zero = run' nulls [ "INSERT INTO n VALUES (0)" ]
+      val () = checkRows "NULLs and zero" ([[Int 0]], rowsOf zero "SELECT SUM(v) FROM n")
+    in () end
+
   fun runAll () =
     ( testTokenizer ()
     ; testCreateInsertSelectStar ()
@@ -325,6 +387,7 @@ struct
     ; testRendering ()
     ; testErrors ()
     ; testLargeInts ()
+    ; testStrictness ()
     )
 
   fun run () = (reset (); runAll (); Harness.run ())
