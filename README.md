@@ -178,7 +178,7 @@ make test       # MLton
 make test-poly  # Poly/ML
 ```
 
-Both run the same suite (101 checks) covering the tokenizer, CREATE/INSERT/SELECT,
+Both run the same suite (103 checks) covering the tokenizer, CREATE/INSERT/SELECT,
 projection, every comparison operator, AND/OR/NOT, ORDER BY ASC/DESC, LIMIT,
 inner JOIN, aggregates, large integer literals (20-digit values round-trip and
 sum losslessly, identically on both compilers; oversized LIMIT fails
