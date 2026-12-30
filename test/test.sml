@@ -323,6 +323,15 @@ struct
              | _ => "other"
       fun expect db (sql, want) = checkString sql (want, outcome db sql)
 
+      (* Poly/ML 5.9.2 reads these decimals as half their value. *)
+      val () = section "reals that are powers of two"
+      val two63 = Math.pow (2.0, 63.0)
+      val () = checkString "2^63 as text" ("9223372036854775808", Sql.valueToString (Sql.Real two63))
+      val big = run' Sql.empty [ "CREATE TABLE b (r REAL)", "INSERT INTO b VALUES (9223372036854775808.0)" ]
+      val () = check "2^63 as a literal"
+                 (case rowsOf big "SELECT r FROM b" of
+                      [[Sql.Real r]] => Real.== (r, two63) | _ => false)
+
       val () = section "column names are resolved without rows"
       val none = run' Sql.empty [ "CREATE TABLE e (a INT)", "CREATE TABLE f (a INT, b INT)" ]
       val () = List.app (expect none)
@@ -373,6 +382,47 @@ struct
       val () = checkRows "NULLs and zero" ([[Int 0]], rowsOf zero "SELECT SUM(v) FROM n")
     in () end
 
+  fun testSortJoinLimit () =
+    let
+      fun texts db sql = String.concatWith "," (List.map Sql.rowToString (rowsOf db sql))
+      fun insert (k, v) = "INSERT INTO t VALUES (" ^ k ^ ", '" ^ v ^ "')"
+      val db = run' Sql.empty
+                 ("CREATE TABLE t (k INT, v TEXT)"
+                  :: List.map insert [("1","a"),("1","b"),("1","c"),("0","d"),("1","e"),("0","f")])
+
+      val () = section "ORDER BY keeps insertion order of equal keys"
+      val () = checkString "ascending"
+                 ("('d'),('f'),('a'),('b'),('c'),('e')", texts db "SELECT v FROM t ORDER BY k")
+      val () = checkString "descending"
+                 ("('a'),('b'),('c'),('e'),('d'),('f')", texts db "SELECT v FROM t ORDER BY k DESC")
+      val () = checkString "a single row" ("('d')", texts db "SELECT v FROM t WHERE v = 'd' ORDER BY k")
+
+      val () = section "LIMIT applies to aggregates"
+      val () = checkInt "LIMIT 0" (0, List.length (rowsOf db "SELECT COUNT(*) FROM t LIMIT 0"))
+      val () = checkString "LIMIT 1 counts every row" ("(6)", texts db "SELECT COUNT(*) FROM t LIMIT 1")
+      val () = checkString "LIMIT 9" ("(6)", texts db "SELECT COUNT(*) FROM t LIMIT 9")
+
+      val () = section "JOIN condition must be boolean"
+      val db2 = run' db [ "CREATE TABLE o (id INT)", "INSERT INTO o VALUES (1)" ]
+      fun typeError sql =
+        check sql ((ignore (Sql.query db2 sql); false)
+                   handle Sql.TypeError _ => true | _ => false)
+      val () = typeError "SELECT * FROM t JOIN o ON t.k"
+      val () = typeError "SELECT * FROM t JOIN o ON t.v"
+      val () = checkInt "ON NULL matches nothing"
+                 (0, List.length (rowsOf db2 "SELECT * FROM t JOIN o ON NULL"))
+      val () = checkInt "ON TRUE matches all"
+                 (6, List.length (rowsOf db2 "SELECT * FROM t JOIN o ON TRUE"))
+
+      val () = section "quotes inside text are doubled"
+      val () = checkString "one text" ("('a'', ''b')", Sql.rowToString [Text "a', 'b"])
+      val () = checkString "two texts" ("('a', 'b')", Sql.rowToString [Text "a", Text "b"])
+      val () = checkString "a lone quote" ("''''", Sql.valueToString (Text "'"))
+      val () = checkString "empty text" ("''", Sql.valueToString (Text ""))
+      val () = check "reads back as the same literal"
+                 (Sql.tokenize (Sql.valueToString (Text "it's '")) = [TStr "it's '"])
+    in () end
+
   fun runAll () =
     ( testTokenizer ()
     ; testCreateInsertSelectStar ()
@@ -388,6 +438,7 @@ struct
     ; testErrors ()
     ; testLargeInts ()
     ; testStrictness ()
+    ; testSortJoinLimit ()
     )
 
   fun run () = (reset (); runAll (); Harness.run ())

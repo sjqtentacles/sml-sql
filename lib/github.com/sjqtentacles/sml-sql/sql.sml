@@ -2,6 +2,30 @@
 
 structure Sql :> SQL =
 struct
+  (* Real.fromString, but right on Poly/ML 5.9.2 for arm64 too: that returns
+     half the value of many decimals that round to a power of two, such as
+     2.220446049250313E~16 or 9223372036854775808.0. Text cut to 3 significant
+     digits is not misread and is at most 1% low, which is enough to tell. Where
+     Real.fromString is right this changes nothing. *)
+  fun realFromString s =
+    case Real.fromString s of
+      NONE => NONE
+    | SOME r =>
+        if not (Real.== (Real.abs (#man (Real.toManExp r)), 0.5)) then SOME r
+        else
+          let
+            fun cut (_, []) = []
+              | cut (n, c :: cs) =
+                  if c = #"e" orelse c = #"E" then c :: cs
+                  else if not (Char.isDigit c) orelse (n = 0 andalso c = #"0")
+                  then c :: cut (n, cs)
+                  else (if n < 3 then c else #"0") :: cut (n + 1, cs)
+          in
+            case Real.fromString (String.implode (cut (0, String.explode s))) of
+              SOME low => if Real.abs low > 1.5 * Real.abs r then SOME (2.0 * r) else SOME r
+            | NONE => SOME r
+          end
+
   (* ============================ Values ============================ *)
 
   (* SQL integers are 64-bit (and occasionally larger) on the wire. A machine
@@ -51,7 +75,7 @@ struct
           if n > 15 then NONE
           else
             let val s = Real.fmt (StringCvt.FIX (SOME n)) a
-            in case Real.fromString s of
+            in case realFromString s of
                    SOME a' => if Real.== (a', a) then SOME s else tryDigits (n + 1)
                  | NONE => tryDigits (n + 1)
             end
@@ -65,7 +89,8 @@ struct
     case v of
         Int n  => IntInf.toString n
       | Real r => fmtRealDet r
-      | Text s => "'" ^ s ^ "'"
+      | Text s =>   (* a quote inside is doubled, as in a literal *)
+          "'" ^ String.translate (fn #"'" => "''" | c => String.str c) s ^ "'"
       | Bool b => Bool.toString b
       | Null   => "NULL"
 
@@ -243,7 +268,7 @@ struct
     case toks of
         TNum num :: r =>
           if CharVector.exists (fn c => c = #".") num then
-            (case Real.fromString num of
+            (case realFromString num of
                  SOME x => (Real x, r)
                | NONE => raise ParseError ("bad real: " ^ num))
           else
@@ -660,14 +685,17 @@ struct
                              | _ => raise TypeError "expected boolean in logical expression"
     in Bool (f (asBool (evalExpr (header, row) a), asBool (evalExpr (header, row) b))) end
 
+  (* truth of a WHERE or ON predicate; NULL counts as false *)
+  fun holds clause (header, row) e =
+    case evalExpr (header, row) e of
+        Bool b => b
+      | Null => false
+      | _ => raise TypeError (clause ^ " predicate must be boolean")
+
   fun evalPred (header, row) eopt =
     case eopt of
         NONE => true
-      | SOME e =>
-          (case evalExpr (header, row) e of
-               Bool b => b
-             | Null => false
-             | _ => raise TypeError "WHERE predicate must be boolean")
+      | SOME e => holds "WHERE" (header, row) e
 
   fun headerOf (t : table) : hcol list =
     List.map (fn (c : column) => { table = #name t, name = #name c }) (#columns t)
@@ -681,10 +709,10 @@ struct
             (case cmp (x, y) of
                  GREATER => y :: merge (x :: xs, ys)
                | _ => x :: merge (xs, y :: ys))   (* keep stable on EQUAL/LESS *)
-      fun split [] = ([], [])
-        | split [a] = ([a], [])
-        | split (a :: b :: rest) =
-            let val (l, r) = split rest in (a :: l, b :: r) end
+      (* halve at the midpoint: every element of l comes before those of r *)
+      fun split lst =
+        let val half = List.length lst div 2
+        in (List.take (lst, half), List.drop (lst, half)) end
       fun sort [] = []
         | sort [a] = [a]
         | sort lst =
@@ -711,8 +739,7 @@ struct
                           List.mapPartial
                             (fn rr =>
                                let val full = lr @ rr in
-                                 if (case evalExpr (hdr, full) cond of
-                                         Bool b => b | _ => false)
+                                 if holds "ON" (hdr, full) cond
                                  then SOME full else NONE
                                end)
                             (#rows jt))
@@ -746,6 +773,11 @@ struct
                        (case c of LESS => GREATER | GREATER => LESS | EQUAL => EQUAL)
                   end
               in stableSort (fn (a, b) => cmp (a, b)) filtered end
+
+      fun limited rows =
+        case #limit s of
+            NONE => rows
+          | SOME n => List.take (rows, Int.min (n, List.length rows))
 
       (* detect aggregate query *)
       val isAgg = List.exists (fn SAgg _ => true | _ => false) (#items s)
@@ -792,7 +824,7 @@ struct
                 | _ => raise ParseError "cannot mix aggregates with plain columns")
               (#items s)
         in
-          { columns = List.map #1 pairs, rows = [ List.map #2 pairs ] }
+          { columns = List.map #1 pairs, rows = limited [ List.map #2 pairs ] }
         end
       else
         let
@@ -813,13 +845,8 @@ struct
                     fun proj r = List.map (fn (q, nm) => resolveCol (header, r, q, nm)) refs
                   in (names, proj) end
           val projected = List.map project ordered
-          (* LIMIT *)
-          val limited =
-            case #limit s of
-                NONE => projected
-              | SOME n => List.take (projected, Int.min (n, List.length projected))
         in
-          { columns = colNames, rows = limited }
+          { columns = colNames, rows = limited projected }
         end
     end
 
